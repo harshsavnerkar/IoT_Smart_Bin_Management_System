@@ -330,13 +330,13 @@ export const dataService = {
   /**
    * Fetches historical logs for graphs and charts
    */
-  async getBinHistory(binId) {
+  async getBinHistory(binId, resultsCount = 10) {
     if (!THINGSPEAK_CONFIG.enabled) {
       return Promise.resolve(generateMockHistory(binId));
     }
 
     try {
-      const url = `https://api.thingspeak.com/channels/${THINGSPEAK_CONFIG.channelId}/feeds.json?api_key=${THINGSPEAK_CONFIG.readApiKey}&results=10`;
+      const url = `https://api.thingspeak.com/channels/${THINGSPEAK_CONFIG.channelId}/feeds.json?api_key=${THINGSPEAK_CONFIG.readApiKey}&results=${resultsCount}`;
       const response = await axios.get(url);
       const feeds = response.data.feeds || [];
       

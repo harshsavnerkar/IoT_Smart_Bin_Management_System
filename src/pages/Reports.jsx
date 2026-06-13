@@ -177,6 +177,8 @@ export const Reports = () => {
   const [timePeriod, setTimePeriod] = useState('Monthly'); // Daily, Weekly, Monthly
   const [bins, setBins] = useState([]);
   const [selectedBinId, setSelectedBinId] = useState('All'); // 'All' or specific bin ID
+  const [historyData, setHistoryData] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
   useEffect(() => {
     const fetchBins = async () => {
@@ -190,87 +192,110 @@ export const Reports = () => {
     fetchBins();
   }, []);
 
+  useEffect(() => {
+    const fetchHistory = async () => {
+      setLoadingHistory(true);
+      try {
+        const count = timePeriod === 'Daily' ? 24 : timePeriod === 'Weekly' ? 7 : 30;
+        const targetBinId = selectedBinId === 'All' ? 'EcoBin-01' : selectedBinId;
+        const history = await dataService.getBinHistory(targetBinId, count);
+        setHistoryData(history);
+      } catch (e) {
+        console.error("Failed to load bin history in Reports:", e);
+      } finally {
+        setLoadingHistory(false);
+      }
+    };
+    fetchHistory();
+  }, [selectedBinId, timePeriod, bins]);
+
   // Compute active data dynamically based on the toggle and selected bin filter
   const activeData = useMemo(() => {
-    const baseData = REPORTS_DATASET[timePeriod];
-    if (selectedBinId === 'All') {
-      return baseData;
+    if (historyData.length === 0) {
+      return REPORTS_DATASET[timePeriod];
     }
 
-    const selectedBin = bins.find(b => b.id === selectedBinId);
-    if (!selectedBin) return baseData;
+    const totalCollections = historyData.reduce((acc, item, idx) => {
+      if (idx > 0 && item.fillLevel < historyData[idx - 1].fillLevel - 20) {
+        return acc + 1;
+      }
+      return acc;
+    }, 0);
 
-    // Scale KPIs to represent 1 bin out of 5
-    const volumeValueStr = baseData.kpis.volume.replace(/[^0-9.]/g, '');
-    const isThousands = baseData.kpis.volume.includes(',');
-    const rawVolume = parseFloat(isThousands ? volumeValueStr.replace(',', '') : volumeValueStr);
-    const scaledVolumeNum = Math.round(rawVolume / 5);
-    const scaledVolume = isThousands 
-      ? `${scaledVolumeNum.toLocaleString()} L` 
-      : `${scaledVolumeNum} L`;
-
-    const rawDispatches = parseInt(baseData.kpis.dispatches, 10);
-    const scaledDispatches = String(Math.max(1, Math.round(rawDispatches / 5)));
-
+    const avgFillNum = Math.round(historyData.reduce((acc, item) => acc + item.fillLevel, 0) / historyData.length);
+    
+    let baseVolume = (totalCollections * 40) || 40;
+    if (selectedBinId === 'All') {
+      baseVolume = baseVolume * 5;
+    }
+    
     const kpis = {
-      volume: scaledVolume,
-      volumeSub: 'Asset-specific generation trend',
-      dispatches: scaledDispatches,
-      dispatchesSub: 'Individual route dispatches',
-      avgFill: `${selectedBin.fillLevel}%`,
-      avgFillSub: `Current Status: ${selectedBin.statusText}`,
-      bins: '1 / 1',
-      binsSub: `${selectedBin.name} online`
+      volume: `${baseVolume} L`,
+      volumeSub: selectedBinId === 'All' ? '+ 4.8% from yesterday' : 'Asset-specific generation trend',
+      dispatches: String(selectedBinId === 'All' ? Math.max(5, totalCollections * 5) : Math.max(1, totalCollections)),
+      dispatchesSub: selectedBinId === 'All' ? 'Current day route dispatches' : 'Individual route dispatches',
+      avgFill: `${avgFillNum}%`,
+      avgFillSub: selectedBinId === 'All' ? 'Moderate dispatch threshold' : `Current status of selected asset`,
+      bins: selectedBinId === 'All' ? '5 / 5' : '1 / 1',
+      binsSub: selectedBinId === 'All' ? 'All sensors reported today' : 'Selected sensor online'
     };
 
-    // Scale Composition
-    const composition = baseData.composition.map(item => {
-      const totalWeight = (item.Wet + item.Dry + item.Recyclable) / 5;
+    // Composition
+    const composition = historyData.map(item => {
+      const scale = selectedBinId === 'All' ? 5 : 1;
+      const totalWeight = (item.fillLevel * 1.2) * scale;
       let wet = Math.round(totalWeight * 0.2);
       let dry = Math.round(totalWeight * 0.2);
       let rec = Math.round(totalWeight * 0.1);
       
-      if (selectedBin.wasteType === 'Wet Waste') {
+      if (item.wasteType === 'Wet Waste') {
         wet = Math.round(totalWeight * 0.7);
         dry = Math.round(totalWeight * 0.2);
         rec = Math.round(totalWeight * 0.1);
-      } else if (selectedBin.wasteType === 'Dry Waste') {
+      } else if (item.wasteType === 'Dry Waste') {
         dry = Math.round(totalWeight * 0.7);
         wet = Math.round(totalWeight * 0.2);
         rec = Math.round(totalWeight * 0.1);
-      } else if (selectedBin.wasteType === 'Recyclable') {
+      } else if (item.wasteType === 'Recyclable') {
         rec = Math.round(totalWeight * 0.7);
         wet = Math.round(totalWeight * 0.15);
         dry = Math.round(totalWeight * 0.15);
       }
       return {
-        label: item.label,
+        label: item.time,
         Wet: Math.max(1, wet),
         Dry: Math.max(1, dry),
         Recyclable: Math.max(1, rec)
       };
     });
 
-    // Scale Efficiency
-    const efficiency = baseData.efficiency.map(item => ({
-      label: item.label,
-      Collections: Math.max(1, Math.round(item.Collections / 5)),
-      Scheduled: Math.max(1, Math.round(item.Scheduled / 5))
-    }));
+    // Efficiency
+    const efficiency = historyData.map((item, idx) => {
+      const scale = selectedBinId === 'All' ? 5 : 1;
+      let collections = 0;
+      if (idx > 0 && item.fillLevel < historyData[idx - 1].fillLevel - 20) {
+        collections = 1 * scale;
+      }
+      const scheduled = collections > 0 ? collections : (idx % 6 === 0 ? 1 * scale : 0);
+      return {
+        label: item.time,
+        Collections: collections,
+        Scheduled: scheduled
+      };
+    });
 
-    // Scale CSV
+    // CSV
     const csvHeaders = ["Period", "Collections", "Wet Waste (kg)", "Dry Waste (kg)", "Recyclable (kg)", "Avg Fill Rate"];
-    const csvRows = composition.map((item, idx) => {
-      const eff = efficiency[idx] || { Collections: 1 };
-      // Simulate minor variations in fill level over time
-      const fillVariation = Math.round(selectedBin.fillLevel + (Math.sin(idx) * 6));
+    const csvRows = historyData.map((item, idx) => {
+      const eff = efficiency[idx] || { Collections: 0 };
+      const comp = composition[idx] || { Wet: 1, Dry: 1, Recyclable: 1 };
       return [
-        item.label,
+        item.time,
         eff.Collections.toString(),
-        item.Wet.toString(),
-        item.Dry.toString(),
-        item.Recyclable.toString(),
-        `${Math.max(5, Math.min(100, fillVariation))}%`
+        comp.Wet.toString(),
+        comp.Dry.toString(),
+        comp.Recyclable.toString(),
+        `${item.fillLevel}%`
       ];
     });
     const csv = [csvHeaders, ...csvRows];
@@ -281,7 +306,7 @@ export const Reports = () => {
       efficiency,
       csv
     };
-  }, [timePeriod, bins, selectedBinId]);
+  }, [timePeriod, selectedBinId, historyData]);
 
   // Programmatic CSV compiler for selected dataset
   const downloadCSVReport = () => {
